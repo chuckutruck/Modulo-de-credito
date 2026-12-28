@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1e3a8a">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Mi crédito">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://trip-a9341-default-rtdb.firebaseio.com; manifest-src 'self'; form-action 'none'; base-uri 'none'">
+<link rel="icon" href="icono-192.png"><link rel="apple-touch-icon" href="icono-192.png">
+<title>Mi crédito</title>
+<style>
+:root{--p:#1e3a8a;--ink:#0f172a;--mut:#475569;--line:#cbd5e1;--bg:#f1f5f9;color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 'Segoe UI',system-ui,sans-serif}
+[hidden]{display:none!important}
+header{background:linear-gradient(135deg,var(--p),#1e3a5f);color:#fff;padding:calc(16px + env(safe-area-inset-top)) 16px 18px}header div,main{max-width:720px;margin:auto}h1{font-size:1.25rem;margin:0}header p{margin:2px 0 0;opacity:.9;font-size:.9rem}
+main{padding:14px 14px 40px}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:14px}
+.big{font-size:2rem;font-weight:700;color:var(--p);font-variant-numeric:tabular-nums}
+.mut{color:var(--mut);font-size:.88rem}.row{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:14px}.g b{display:block;font-size:1.08rem;font-variant-numeric:tabular-nums}
+.tag{font-size:.78rem;font-weight:700;padding:4px 10px;border-radius:99px;background:#d1fae5;color:#065f46}.tag.w{background:#fef3c7;color:#92400e}.tag.n{background:#e2e8f0;color:#475569}
+.bar{height:9px;background:#e2e8f0;border-radius:9px;overflow:hidden;margin:14px 0 4px}.bar i{display:block;height:100%;background:#059669}
+h2{font-size:1rem;margin:20px 0 6px;color:var(--p)}
+table{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}th,td{padding:8px 4px;text-align:right;border-bottom:1px solid #e2e8f0}th{color:var(--mut);font-weight:600}th:first-child,td:first-child{text-align:left}
+details summary{cursor:pointer;font-weight:600;color:var(--p);padding:12px 0;min-height:44px}
+button{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}button.p{background:var(--p);color:#fff;border-color:var(--p)}
+.act{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+@media print{header{color:#000;background:none}.act,#inst{display:none!important}.card{break-inside:avoid-page;border:0}details>*{display:block}}
+</style>
+</head>
+<body>
+<header><div><h1 id="nom">Mi crédito</h1><p id="act">Consulta de solo lectura</p></div></header>
+<main><div id="app" class="card">Cargando…</div>
+<div id="inst" class="card" hidden><b>Ten esta página como app</b><p class="mut" id="como"></p><button class="p" id="instalar" hidden>Instalar</button></div></main>
+<script src="motor.js?v=2"></script>
+<script>
+const URL_BASE = 'https://trip-a9341-default-rtdb.firebaseio.com/banksystem/compartidos/';
+const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const dinero = n => new Intl.NumberFormat('es-EC', { style: 'currency', currency: 'USD' }).format(n || 0), fecha = s => String(s || '').split('-').reverse().join('/');
+const hoy = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const mem = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} } };
+const iOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const comoApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+// En Android la app instalada recuerda el enlace. En iPhone el icono guarda la dirección completa, así que no se usa manifiesto.
+if (!iOS) { const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'credito.webmanifest'; document.head.append(l); }
+const token = () => { const t = location.hash.slice(1); if (/^[\w-]{32,}$/.test(t)) { if (mem.get('mc_token') !== t) { mem.set('mc_token', t); mem.set('mc_ficha', null); } return t; } return mem.get('mc_token'); };
+const mensaje = (t, x) => { $('#app').className = 'card'; $('#app').innerHTML = `<b>${t}</b><p class="mut">${x}</p>`; };
+
+function credito(id, k) {
+    const s = Motor.estado(k, Object.values(k.pagos || {}), hoy()), v = Motor.valores(k), pagado = s.pagado.interes + s.pagado.capital, fin = s.cancelado || k.estado === 'CANCELADO';
+    const it = (l, x, e = '') => `<div><span class="mut">${l}</span><b>${x}</b>${e ? `<span class="mut">${e}</span>` : ''}</div>`;
+    return `<section class="card"><div class="row"><span class="mut">Crédito ${esc(k.numero)}</span><span class="tag ${fin ? 'n' : s.pendiente > 0 ? 'w' : ''}">${fin ? 'Pagado' : s.pendiente > 0 ? 'Cuotas pendientes' : 'Al día'}</span></div>
+    <div class="mut" style="margin-top:8px">Saldo por pagar</div><div class="big">${dinero(fin ? 0 : s.saldo)}</div>
+    <div class="bar"><i style="width:${fin ? 100 : Math.min(100, pagado / (pagado + s.saldo) * 100)}%"></i></div><div class="mut">Has pagado ${dinero(pagado)}</div>
+    <div class="g">${it('Valor mensual', dinero(v.mensual))}${it('Valor anual', dinero(v.anual))}${fin ? '' : it('Próxima cuota', dinero(s.proximo.monto), fecha(s.proximo.fecha))}${s.pendiente > 0 && !fin ? it('Cuotas pendientes', dinero(s.pendiente)) : ''}${it('Monto recibido', dinero(k.monto), fecha(k.fechaDesembolso))}${it('Interés', esc(k.tasaAnual) + ' % anual', dinero(v.interesTotal) + ' en total')}${it('Plazo', esc(k.plazo) + ' meses')}</div>
+    <h2>Mis abonos</h2>${s.movs.length ? `<table><tr><th>Fecha</th><th>Abono</th><th>Saldo</th></tr>${[...s.movs].reverse().map(m => `<tr><td>${fecha(m.fecha)}</td><td>${dinero(m.monto)}</td><td>${dinero(m.saldo)}</td></tr>`).join('')}</table>` : '<p class="mut">Todavía no hay abonos registrados.</p>'}
+    <details><summary>Ver plan de pagos</summary><table><tr><th>Fecha</th><th>Cuota</th><th>Interés</th><th>Capital</th></tr>${s.tabla.map(f => `<tr><td>${fecha(f.fecha)}</td><td>${dinero(f.cuotaTotal)}</td><td>${dinero(f.interes)}</td><td>${dinero(f.capital)}</td></tr>`).join('')}</table></details></section>`;
+}
+function pintar(f, sinRed) {
+    const ks = Object.entries(f.creditos || {}).sort((a, b) => a[1].fechaDesembolso < b[1].fechaDesembolso ? 1 : -1);
+    $('#nom').textContent = f.nombre; $('#act').textContent = `${sinRed ? 'Sin conexión · datos del' : 'Actualizado el'} ${new Date(f.actualizado).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })}`;
+    const ab = new Set([...document.querySelectorAll('details')].flatMap((d, i) => d.open ? [i] : []));
+    $('#app').className = ''; $('#app').innerHTML = (ks.map(([i, k]) => credito(i, k)).join('') || '<div class="card">No tienes créditos activos.</div>') + '<div class="act"><button id="ref">Actualizar</button><button id="imp">Guardar PDF</button></div>';
+    document.querySelectorAll('details').forEach((d, i) => d.open = ab.has(i));
+    $('#ref').onclick = cargar; $('#imp').onclick = () => { document.querySelectorAll('details').forEach(d => d.open = true); print(); };
+    $('#inst').hidden = !!comoApp;
+}
+async function cargar() {
+    const t = token(); if (!t) return mensaje('Falta tu enlace', 'Abre el enlace completo que te enviaron.');
+    try {
+        const r = await fetch(URL_BASE + encodeURIComponent(t) + '.json', { cache: 'no-store', credentials: 'omit' });
+        if (r.status >= 500) throw Error(); const f = r.ok ? await r.json() : null;
+        if (!f) { mem.set('mc_ficha', null); mem.set('mc_token', null); $('#nom').textContent = 'Mi crédito'; $('#act').textContent = ''; $('#inst').hidden = true; return mensaje('Este enlace ya no está activo', 'Pide un enlace nuevo a quien te lo envió.'); }
+        mem.set('mc_ficha', JSON.stringify(f)); pintar(f);
+    } catch (e) { const g = mem.get('mc_ficha'); g ? pintar(JSON.parse(g), true) : mensaje('Sin conexión', 'Comprueba internet y vuelve a abrir el enlace.'); }
+}
+$('#como').textContent = iOS ? 'En Safari, pulsa Compartir y luego "Añadir a pantalla de inicio".' : 'En Chrome, abre el menú ⋮ y elige "Instalar app" o "Añadir a pantalla de inicio".';
+let inst; addEventListener('beforeinstallprompt', e => { e.preventDefault(); inst = e; $('#instalar').hidden = false; }); $('#instalar').onclick = async () => { if (inst) { await inst.prompt(); inst = null; $('#instalar').hidden = true; } };
+addEventListener('appinstalled', () => $('#inst').hidden = true); addEventListener('hashchange', cargar); document.addEventListener('visibilitychange', () => { if (!document.hidden) cargar(); });
+cargar();
+</script>
+</body>
+</html>

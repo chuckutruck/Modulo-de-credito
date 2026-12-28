@@ -5,8 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex,nofollow">
     <meta name="referrer" content="no-referrer">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com https://apis.google.com https://*.firebaseio.com https://*.firebasedatabase.app; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://www.gstatic.com; frame-src https://*.firebaseapp.com https://*.firebaseio.com https://*.firebasedatabase.app; form-action 'self'; base-uri 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com https://*.firebaseio.com https://*.firebasedatabase.app; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://www.gstatic.com; frame-src https://*.firebaseapp.com https://*.firebaseio.com https://*.firebasedatabase.app; manifest-src 'self'; form-action 'self'; base-uri 'none'">
     <meta name="apple-mobile-web-app-title" content="Bank System">
+    <link rel="manifest" href="app.webmanifest">
+    <link rel="icon" href="icono-192.png"><link rel="apple-touch-icon" href="icono-192.png">
     <title>BANK SYSTEM - Gestión Credito</title>
     <style>
         /* RESET Y BASE INSTITUCIONAL */
@@ -748,79 +750,11 @@ const firebaseConfig = {
 };
 const ADMIN_EMAIL = "chuckutruck@gmail.com"; // debe coincidir con database.rules.json
 const BASE = 'banksystem'; // sección propia dentro de la base compartida
-const CONFIG_BASE = { tasaAnual: 4, metodo: 'frances', diasGracia: 5, tasaMora: 1 };
+const CONFIG_BASE = { tasaAnual: 4 };
 const MINUTOS_INACTIVIDAD = 30;
 </script>
 
-<script id="motor">
-/* MOTOR FINANCIERO. Importes en centavos enteros.
-   Interés diario (año de 365 días) sobre el capital pendiente.
-   Cada pago cubre en este orden: mora, interés y capital.
-   La mora (% mensual, mes de 30 días) corre sobre las cuotas vencidas cuando pasan los días de gracia. */
-const Motor = (() => {
-    const c = x => Math.round(Number(x) * 100), u = x => x / 100;
-    const dia = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
-    const sumarMeses = (s, n) => {
-        const [y, m, d] = s.split('-').map(Number), t = new Date(Date.UTC(y, m - 1 + n, 1));
-        t.setUTCDate(Math.min(d, new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate()));
-        return t.toISOString().slice(0, 10);
-    };
-    const interes = (cap, tasa, dias) => cap * tasa / 100 / 365 * dias;
-
-    function tabla(k) {
-        const P = c(k.monto), n = k.plazo, tasa = Number(k.tasaAnual) || 0;
-        const fechas = Array.from({ length: n }, (_, i) => sumarMeses(k.fechaDesembolso, i + 1));
-        const correr = (cuota, out) => {
-            let cap = P, prev = dia(k.fechaDesembolso);
-            fechas.forEach((fecha, j) => {
-                const d = dia(fecha), i = Math.round(interes(cap, tasa, d - prev)); prev = d;
-                const a = j === n - 1 && out ? cap : k.sistema === 'aleman' ? Math.min(cap, Math.floor(P / n)) : Math.max(0, Math.min(cap, cuota - i));
-                cap -= a;
-                if (out && a + i > 0) out.push({ cuota: j + 1, fecha, cuotaTotal: u(a + i), capital: u(a), interes: u(i), saldo: u(cap) });
-            });
-            return cap;
-        };
-        const filas = [];
-        if (k.sistema === 'aleman') { correr(0, filas); return filas; }
-        let lo = Math.floor(P / n), hi = P + Math.ceil(P * tasa / 100 * 2) + 1;
-        while (lo < hi) { const m = (lo + hi) >> 1; correr(m) <= 0 ? hi = m : lo = m + 1; }
-        correr(lo, filas); return filas;
-    }
-
-    // pagos: [{id, fecha, monto, timestamp}] válidos. Devuelve la situación del crédito en la fecha "al".
-    function estado(k, pagos, al) {
-        const T = tabla(k), venc = T.map(f => ({ d: dia(f.fecha), a: c(f.cuotaTotal) })), D = dia(al);
-        const lista = pagos.filter(p => p.fecha <= al).sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : (a.timestamp || 0) - (b.timestamp || 0));
-        const tol = Math.round(venc[0].a / 100); // menos del 1 % de una cuota no es atraso
-        const gracia = Number(k.diasGracia) || 0, tm = Number(k.tasaMora) || 0;
-        let cap = c(k.monto), carry = 0, ult = dia(k.fechaDesembolso), mora = 0, pagado = 0, exceso = 0;
-        const tot = { mora: 0, interes: 0, capital: 0 }, movs = [];
-        const intHasta = d => carry + interes(cap, Number(k.tasaAnual) || 0, d - ult);
-        const vencido = (d, g) => { let s = 0; for (const v of venc) { if (v.d + g >= d) break; s += v.a; } const x = s - pagado; return x > tol || (x > 0 && d > venc.at(-1).d + g) ? x : 0; };
-        const correrMora = (a, b) => { if (tm) for (let d = a + 1; d <= b; d++) mora += vencido(d, gracia) * tm / 100 / 30; };
-        for (const p of lista) {
-            const d = dia(p.fecha); if (d > ult) { correrMora(ult, d); carry = intHasta(d); ult = d; }
-            let r = c(p.monto); const dm = Math.round(mora), pm = Math.min(r, dm); mora = pm === dm ? 0 : mora - pm; r -= pm;
-            const di = Math.round(carry), pi = Math.min(r, di); carry = pi === di ? 0 : carry - pi; r -= pi;
-            const pc = Math.min(r, cap); cap -= pc; r -= pc; exceso += r; pagado += pi + pc;
-            tot.mora += pm; tot.interes += pi; tot.capital += pc;
-            movs.push({ id: p.id, fecha: p.fecha, monto: u(c(p.monto)), mora: u(pm), interes: u(pi), capital: u(pc), saldo: u(cap + Math.round(carry) + Math.round(mora)) });
-        }
-        if (D > ult) { correrMora(ult, D); carry = intHasta(D); }
-        const i = Math.round(carry), m = Math.round(mora), saldo = cap + i + m;
-        let acum = 0, prox = null, diasMora = 0;
-        if (saldo > 0) for (const [j, v] of venc.entries()) {
-            acum += v.a;
-            if (acum > pagado + tol || j === venc.length - 1) { prox = { fecha: T[j].fecha, monto: u(Math.min(Math.max(1, acum - pagado), v.a, saldo)) }; if (v.d < D) diasMora = D - v.d; break; }
-        }
-        const atr = saldo > 0 ? (D > venc.at(-1).d ? saldo : Math.min(vencido(D, 0) + (diasMora ? m : 0), saldo)) : 0;
-        return { capital: u(cap), interes: u(i), mora: u(m), saldo: u(saldo), atrasado: u(atr), diasMora: atr > 0 ? diasMora : 0, proximo: prox, exceso: u(exceso),
-            pagado: { mora: u(tot.mora), interes: u(tot.interes), capital: u(tot.capital) }, movs, tabla: T, cancelado: saldo <= 0 };
-    }
-    return { tabla, estado, sumarMeses };
-})();
-if (typeof module !== 'undefined') module.exports = Motor;
-</script>
+<script src="motor.js?v=2"></script>
 
 <script>
 // ===== UTILIDADES =====
@@ -859,26 +793,52 @@ const pagosDe = id => Object.entries(D.pagos).filter(([, p]) => p.creditoId === 
 function sit(k) {
     const key = k.id + hoy(); if (cache.has(key)) return cache.get(key);
     const s = Motor.estado(k, pagosDe(k.id), hoy());
-    if (k.estado === 'CANCELADO') Object.assign(s, { saldo: 0, capital: 0, interes: 0, mora: 0, atrasado: 0, diasMora: 0, proximo: null, cancelado: true });
+    if (k.estado === 'CANCELADO') Object.assign(s, { saldo: 0, capital: 0, interes: 0, pendiente: 0, proximo: null, cancelado: true });
     cache.set(key, s); return s;
 }
 const vigentes = () => creditos().filter(k => k.estado !== 'ANULADO');
-const etiqueta = k => { if (k.estado === 'ANULADO') return ['ANULADO', 'neutral']; const s = sit(k); return s.cancelado ? ['CANCELADO', 'neutral'] : s.atrasado > 0 ? ['EN MORA', 'danger'] : ['AL DÍA', 'success']; };
+const etiqueta = k => { if (k.estado === 'ANULADO') return ['ANULADO', 'neutral']; const s = sit(k); return s.cancelado ? ['CANCELADO', 'neutral'] : s.pendiente > 0 ? ['CUOTAS PENDIENTES', 'warning'] : ['AL DÍA', 'success']; };
 const badge = ([t, c]) => `<span class="badge badge-${c}">${t}</span>`;
+
+// ===== ENLACES DE SOLO LECTURA =====
+// Cada cliente con enlace tiene una ficha aparte, sin documento, teléfono, dirección ni cuentas bancarias.
+const nuevoToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
+const urlEnlace = t => new URL('credito.html', location.href.split(/[?#]/)[0]).href + '#' + t;
+function ficha(X, id) {
+    const cl = X.clientes[id], cr = {};
+    Object.entries(X.creditos).map(([i, k]) => normal(i, k)).filter(k => k.clienteId === id && k.estado !== 'ANULADO' && usable(k)).forEach(k => {
+        const ps = Object.values(X.pagos).filter(p => p.creditoId === k.id && p.estado !== 'ANULADO').sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : (a.timestamp || 0) - (b.timestamp || 0));
+        cr[k.id] = { numero: numero(k), monto: k.monto, plazo: k.plazo, tasaAnual: k.tasaAnual, sistema: k.sistema, frecuencia: k.frecuencia || 'mensual', fechaDesembolso: k.fechaDesembolso, estado: k.estado, pagos: ps.map((p, n) => ({ fecha: p.fecha, monto: Number(p.monto), referencia: p.referencia || '', timestamp: n })) };
+    });
+    return { nombre: `${cl.nombres || ''} ${cl.apellidos || ''}`.trim().slice(0, 160), creditos: cr };
+}
+// Actualiza, en la misma operación, las fichas de los clientes afectados por el cambio.
+function fichas(mapa, todas) {
+    const N = JSON.parse(JSON.stringify({ clientes: D.clientes, creditos: D.creditos, pagos: D.pagos })), out = {};
+    for (const [ruta, v] of Object.entries(mapa)) {
+        const q = ruta.split('/'); if (!N[q[0]] || q.length < 2) continue; let o = N; q.slice(0, -1).forEach(x => o = o[x] ??= {});
+        if (v === null) delete o[q.at(-1)]; else { o[q.at(-1)] = JSON.parse(JSON.stringify(v)); if (v.timestamp && typeof v.timestamp === 'object') o[q.at(-1)].timestamp = Date.now(); }
+    }
+    for (const id in N.clientes) {
+        const t = N.clientes[id].enlace, antes = D.clientes[id]?.enlace; if (antes && antes !== t) out['compartidos/' + antes] = null;
+        if (t && (todas || antes !== t || JSON.stringify(ficha(N, id)) !== JSON.stringify(ficha(D, id)))) out['compartidos/' + t] = { ...ficha(N, id), actualizado: TS() };
+    }
+    return out;
+}
 
 // ===== GUARDADO (operación + bitácora en un solo paso) =====
 async function guardar(mapa, tipo, entidad, entidadId, descripcion) {
     if (!conectado) throw Error('Sin conexión. No se guardó nada; inténtalo cuando vuelva internet.');
-    await nodo().update({ ...mapa, ['auditoria/' + nuevoId()]: { tipo, entidad, entidadId, descripcion: descripcion.slice(0, 300), usuarioId: usuario.uid, usuarioEmail: usuario.email, timestamp: TS(), fecha: hoy() } });
+    await nodo().update({ ...mapa, ...fichas(mapa), ['auditoria/' + nuevoId()]: { tipo, entidad, entidadId, descripcion: descripcion.slice(0, 300), usuarioId: usuario.uid, usuarioEmail: usuario.email, timestamp: TS(), fecha: hoy() } });
 }
 
 // ===== CONTABILIDAD: se deriva de créditos, pagos y fondos; siempre cuadra =====
-const CTA = { caja: ['1.1.1.01', 'Caja/Bancos'], cartera: ['1.1.2.01', 'Cartera de Créditos'], capital: ['3.1.1.01', 'Capital aportado'], interes: ['4.1.1.01', 'Intereses Ganados'], mora: ['4.1.1.02', 'Intereses de Mora'] };
+const CTA = { caja: ['1.1.1.01', 'Caja/Bancos'], cartera: ['1.1.2.01', 'Cartera de Créditos'], capital: ['3.1.1.01', 'Capital aportado'], interes: ['4.1.1.01', 'Intereses Ganados'] };
 function diario() {
     const L = [];
     vigentes().forEach(k => {
         L.push({ fecha: k.fechaDesembolso, tipo: 'DESEMBOLSO', ref: numero(k), det: nomCli(k.clienteId), as: [['cartera', k.monto, 0], ['caja', 0, k.monto]] });
-        sit(k).movs.forEach(m => { const cap = Math.round((m.monto - m.mora - m.interes) * 100) / 100; L.push({ fecha: m.fecha, tipo: 'PAGO', ref: numero(k), det: nomCli(k.clienteId), as: [['caja', m.monto, 0], ['mora', 0, m.mora], ['interes', 0, m.interes], ['cartera', 0, cap]].filter(a => a[1] || a[2]) }); });
+        sit(k).movs.forEach(m => { const cap = Math.round((m.monto - m.interes) * 100) / 100; L.push({ fecha: m.fecha, tipo: 'PAGO', ref: numero(k), det: nomCli(k.clienteId), as: [['caja', m.monto, 0], ['interes', 0, m.interes], ['cartera', 0, cap]].filter(a => a[1] || a[2]) }); });
     });
     Object.values(D.fondos).filter(f => f.estado !== 'ANULADO').forEach(f => { const r = f.tipo === 'RETIRO'; L.push({ fecha: f.fecha, tipo: f.tipo, ref: '', det: f.detalle || '', as: r ? [['capital', f.monto, 0], ['caja', 0, f.monto]] : [['caja', f.monto, 0], ['capital', 0, f.monto]] }); });
     return L.sort((a, b) => a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0);
@@ -894,18 +854,19 @@ const tabs = (o, act, a) => `<div class="tabs">${Object.entries(o).map(([k, t]) 
 const opciones = (o, v) => Object.entries(o).map(([k, t]) => `<option value="${esc(k)}" ${k === String(v ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const campo = (l, h) => `<div class="form-group"><label><span class="form-label">${l}</span>${h}</label></div>`;
 const inp = (n, v = '', extra = '') => `<input class="form-control" name="${n}" value="${esc(v)}" ${extra}>`;
-const SIS = { frances: 'Francés (cuotas iguales)', aleman: 'Alemán (amortización constante)' };
+const SIS = { simple: 'Interés simple (tasa plana)' }, SIS_ANT = { frances: 'Francés (anterior)', aleman: 'Alemán (anterior)' };
+const nomSis = k => (SIS[k.sistema] || SIS_ANT[k.sistema]) + (k.frecuencia === 'anual' ? ' · pago anual' : '');
 
 // ===== MÓDULOS =====
 const M = {
     dashboard() {
-        const ks = vigentes(), t = { c: 0, i: 0, m: 0 }; ks.forEach(k => { const s = sit(k); t.c += s.capital; t.i += s.interes + s.mora; t.m += s.atrasado; });
+        const ks = vigentes(), t = { c: 0, i: 0, m: 0 }; ks.forEach(k => { const s = sit(k); t.c += s.capital; t.i += s.interes; t.m += s.pendiente; });
         const st = (l, v, c) => `<div class="stat-card" ${c ? `style="border-left-color:var(--${c})"` : ''}><div class="stat-label">${l}</div><div class="stat-value">${v}</div></div>`;
         const ph = Object.values(D.pagos).filter(p => p.estado !== 'ANULADO' && p.fecha === hoy());
-        const mor = ks.filter(k => sit(k).atrasado > 0);
+        const mor = ks.filter(k => sit(k).pendiente > 0);
         const pend = esAdmin() ? Object.keys(D.usuarios).filter(u => !D.permisos[u] && u !== usuario.uid && D.usuarios[u].solicita).length : 0;
-        return (pend ? `<div class="alert alert-info">Solicitudes de acceso pendientes: ${pend}. Revísalas en Configuración.</div>` : '') + `<div class="stats-grid">${st('Cartera activa', dinero(t.c))}${st('Intereses por cobrar', dinero(t.i), 'warning')}${st('Cartera en mora', dinero(t.m), 'danger')}${st('Clientes', Object.keys(D.clientes).length, 'success')}</div>
-        <div class="two-col">${modulo('Créditos en mora', '', tabla([['No.'], ['Cliente'], ['Atrasado', 'num'], ['Días', 'num']], mor.map(k => [numero(k), esc(nomCli(k.clienteId)), dinero(sit(k).atrasado), sit(k).diasMora]), 'Ningún crédito en mora'))}
+        return (pend ? `<div class="alert alert-info">Solicitudes de acceso pendientes: ${pend}. Revísalas en Configuración.</div>` : '') + `<div class="stats-grid">${st('Cartera activa', dinero(t.c))}${st('Intereses por cobrar', dinero(t.i), 'warning')}${st('Cuotas pendientes', dinero(t.m), 'danger')}${st('Clientes', Object.keys(D.clientes).length, 'success')}</div>
+        <div class="two-col">${modulo('Cuotas pendientes', '', tabla([['No.'], ['Cliente'], ['Pendiente', 'num'], ['Desde']], mor.map(k => [numero(k), esc(nomCli(k.clienteId)), dinero(sit(k).pendiente), fecha(sit(k).proximo?.fecha)]), 'Todos están al día'))}
         ${modulo('Pagos del día', '', tabla([['Cliente'], ['Monto', 'num'], ['Tipo']], ph.map(p => [esc(nomCli(p.clienteId)), dinero(p.monto), esc(p.tipo)]), 'No hay pagos hoy'))}
         ${modulo('Créditos recientes', '', tabla([['No.'], ['Cliente'], ['Monto', 'num'], ['Estado']], ks.slice(0, 5).map(k => [numero(k), esc(nomCli(k.clienteId)), dinero(k.monto), badge(etiqueta(k))]), 'No hay créditos registrados'))}</div>`;
     },
@@ -913,24 +874,24 @@ const M = {
     _clientes() {
         const q = V.busca.toLowerCase();
         return tabla([['Documento'], ['Nombre'], ['Teléfono'], ['Saldo', 'num'], ['Capacidad de pago', 'num'], ['']], Object.entries(D.clientes).filter(([id, c]) => !q || nomCli(id).toLowerCase().includes(q) || String(c.numeroDocumento || '').includes(q)).sort((a, b) => nomCli(a[0]).localeCompare(nomCli(b[0]))).map(([id, c]) =>
-            [`${esc(c.tipoDocumento || '')} ${esc(c.numeroDocumento || '-')}`, esc(nomCli(id)), esc(c.telefono || '-'), dinero(vigentes().filter(k => k.clienteId === id).reduce((s, k) => s + sit(k).saldo, 0)), dinero(Math.max(0, ((+c.ingresosMensuales || 0) - (+c.gastosMensuales || 0)) * .4)), btn('Estado de cuenta', 'estadoCli', { id }) + ' ' + (puedeEscribir() ? btn('Editar', 'cliente', { id }) : '')]), 'No se encontraron clientes');
+            [`${esc(c.tipoDocumento || '')} ${esc(c.numeroDocumento || '-')}`, esc(nomCli(id)), esc(c.telefono || '-'), dinero(vigentes().filter(k => k.clienteId === id).reduce((s, k) => s + sit(k).saldo, 0)), dinero(Math.max(0, ((+c.ingresosMensuales || 0) - (+c.gastosMensuales || 0)) * .4)), btn('Estado de cuenta', 'estadoCli', { id }) + ' ' + (esAdmin() || c.enlace && puedeEscribir() ? btn(c.enlace ? 'Ver enlace' : 'Crear enlace', 'enlace', { id }) + ' ' : '') + (puedeEscribir() ? btn('Editar', 'cliente', { id }) : '')]), 'No se encontraron clientes');
     },
     creditos() {
-        const f = { activos: k => k.estado !== 'ANULADO' && !sit(k).cancelado, mora: k => k.estado !== 'ANULADO' && sit(k).atrasado > 0, cancelados: k => k.estado !== 'ANULADO' && sit(k).cancelado, anulados: k => k.estado === 'ANULADO' }[V.tabCred];
+        const f = { activos: k => k.estado !== 'ANULADO' && !sit(k).cancelado, mora: k => k.estado !== 'ANULADO' && sit(k).pendiente > 0, cancelados: k => k.estado !== 'ANULADO' && sit(k).cancelado, anulados: k => k.estado === 'ANULADO' }[V.tabCred];
         const malos = Object.entries(D.creditos).filter(([id, k]) => !usable(normal(id, k))).length;
-        return modulo('Motor de Créditos', puedeEscribir() ? btn('+ Nuevo Crédito', 'credito', {}, 'btn-primary') : '', tabs({ activos: 'Activos', mora: 'En mora', cancelados: 'Cancelados', anulados: 'Anulados' }, V.tabCred, 'tabCred') + (malos ? `<div class="alert alert-error" style="margin:12px">${malos} crédito(s) antiguo(s) con datos incompletos no se muestran.</div>` : '')
-            + tabla([['No.'], ['Cliente'], ['Monto', 'num'], ['Saldo hoy', 'num'], ['Próxima cuota', 'num'], ['Vence'], ['Estado'], ['']], creditos().filter(f).map(k => { const s = sit(k); return [numero(k), esc(nomCli(k.clienteId)), dinero(k.monto), dinero(s.saldo), s.proximo ? dinero(s.proximo.monto) : '-', s.proximo ? fecha(s.proximo.fecha) : '-', badge(etiqueta(k)), btn('Ver', 'ver', { id: k.id }) + (puedeEscribir() && !s.cancelado && k.estado !== 'ANULADO' ? ' ' + btn('Pagar', 'pago', { id: k.id }, 'btn-success') : '')]; }), 'No hay créditos en esta categoría'));
+        return modulo('Motor de Créditos', puedeEscribir() ? btn('+ Nuevo Crédito', 'credito', {}, 'btn-primary') : '', tabs({ activos: 'Activos', mora: 'Con cuotas pendientes', cancelados: 'Cancelados', anulados: 'Anulados' }, V.tabCred, 'tabCred') + (malos ? `<div class="alert alert-error" style="margin:12px">${malos} crédito(s) antiguo(s) con datos incompletos no se muestran.</div>` : '')
+            + tabla([['No.'], ['Cliente'], ['Monto', 'num'], ['Saldo hoy', 'num'], ['Valor mensual', 'num'], ['Valor anual', 'num'], ['Próxima cuota'], ['Estado'], ['']], creditos().filter(f).map(k => { const s = sit(k); return [numero(k), esc(nomCli(k.clienteId)), dinero(k.monto), dinero(s.saldo), dinero(Motor.valores(k).mensual), dinero(Motor.valores(k).anual), s.proximo ? fecha(s.proximo.fecha) : '-', badge(etiqueta(k)), btn('Ver', 'ver', { id: k.id }) + (puedeEscribir() && !s.cancelado && k.estado !== 'ANULADO' ? ' ' + btn('Pagar', 'pago', { id: k.id }, 'btn-success') : '')]; }), 'No hay créditos en esta categoría'));
     },
     pagos: () => modulo('Gestión de Pagos', puedeEscribir() ? btn('Registrar Pago', 'pago', {}, 'btn-primary') : '', caja(tabla([['Fecha'], ['Crédito'], ['Cliente'], ['Monto', 'num'], ['Interés', 'num'], ['Capital', 'num'], ['Referencia'], ['']], Object.entries(D.pagos).sort((a, b) => (b[1].fecha + (b[1].timestamp || 0)).localeCompare(a[1].fecha + (a[1].timestamp || 0))).slice(0, 200).map(([id, p]) => {
         const k = D.creditos[p.creditoId] && credito(p.creditoId), m = k && usable(k) && sit(k).movs.find(x => x.id === id);
-        return [fecha(p.fecha), k ? numero(k) : '-', esc(nomCli(p.clienteId)), dinero(p.monto), m ? dinero(m.interes + m.mora) : '-', m ? dinero(m.capital) : '-', esc(p.referencia || '-'), p.estado === 'ANULADO' ? badge(['ANULADO', 'neutral']) : btn('Recibo', 'recibo', { id }) + (esAdmin() ? ' ' + btn('Anular', 'anularPago', { id }, 'btn-danger') : '')];
+        return [fecha(p.fecha), k ? numero(k) : '-', esc(nomCli(p.clienteId)), dinero(p.monto), m ? dinero(m.interes) : '-', m ? dinero(m.capital) : '-', esc(p.referencia || '-'), p.estado === 'ANULADO' ? badge(['ANULADO', 'neutral']) : btn('Recibo', 'recibo', { id }) + (esAdmin() ? ' ' + btn('Anular', 'anularPago', { id }, 'btn-danger') : '')];
     }), 'No hay pagos registrados'))),
     contabilidad() {
         const S = saldos(), r = n => Math.round(n * 100) / 100; let h = '';
         if (V.tabCont === 'diario') h = diario().slice(0, 200).map(e => `<div class="accounting-entry"><div class="entry-header"><span>${fecha(e.fecha)} - ${esc(e.tipo)}</span><span>${esc(e.ref)} ${esc(e.det)}</span></div>${e.as.map(([k, d, x]) => `<div class="entry-row"><div>${CTA[k].join(' - ')}</div><div class="entry-debit">${d ? dinero(d) : ''}</div><div class="entry-credit">${x ? dinero(x) : ''}</div></div>`).join('')}</div>`).join('') || '<div class="text-center">No hay movimientos contables</div>';
         if (V.tabCont === 'mayor') h = tabla([['Cuenta'], ['Debe', 'num'], ['Haber', 'num'], ['Saldo', 'num']], Object.entries(S).map(([k, s]) => [CTA[k].join(' - '), dinero(s.d), dinero(s.h), dinero(['caja', 'cartera'].includes(k) ? r(s.d - s.h) : r(s.h - s.d))]));
-        if (V.tabCont === 'balance') { const cj = r(S.caja.d - S.caja.h), ct = r(S.cartera.d - S.cartera.h), cp = r(S.capital.h - S.capital.d), g = r(S.interes.h + S.mora.h);
-            h = (cj < 0 ? '<div class="alert alert-info">Caja sale negativa porque falta registrar el dinero propio que usaste para prestar. Regístralo con "Aporte o retiro".</div>' : '') + tabla([['Cuenta'], ['Importe', 'num']], [['Caja/Bancos', dinero(cj)], ['Cartera de créditos', dinero(ct)], ['<b>TOTAL ACTIVO</b>', `<b>${dinero(r(cj + ct))}</b>`], ['Capital aportado', dinero(cp)], ['Intereses y mora cobrados', dinero(g)], ['<b>TOTAL PATRIMONIO</b>', `<b>${dinero(r(cp + g))}</b>`]]); }
+        if (V.tabCont === 'balance') { const cj = r(S.caja.d - S.caja.h), ct = r(S.cartera.d - S.cartera.h), cp = r(S.capital.h - S.capital.d), g = r(S.interes.h);
+            h = (cj < 0 ? '<div class="alert alert-info">Caja sale negativa porque falta registrar el dinero propio que usaste para prestar. Regístralo con "Aporte o retiro".</div>' : '') + tabla([['Cuenta'], ['Importe', 'num']], [['Caja/Bancos', dinero(cj)], ['Cartera de créditos', dinero(ct)], ['<b>TOTAL ACTIVO</b>', `<b>${dinero(r(cj + ct))}</b>`], ['Capital aportado', dinero(cp)], ['Intereses cobrados', dinero(g)], ['<b>TOTAL PATRIMONIO</b>', `<b>${dinero(r(cp + g))}</b>`]]); }
         if (V.tabCont === 'fondos') h = tabla([['Fecha'], ['Tipo'], ['Monto', 'num'], ['Detalle'], ['']], Object.entries(D.fondos).sort((a, b) => a[1].fecha < b[1].fecha ? 1 : -1).map(([id, f]) => [fecha(f.fecha), esc(f.tipo), dinero(f.monto), esc(f.detalle || '-'), f.estado === 'ANULADO' ? badge(['ANULADO', 'neutral']) : esAdmin() ? btn('Anular', 'anularFondo', { id }, 'btn-danger') : '']), 'Sin aportes ni retiros');
         return modulo('Motor Contable', esAdmin() ? btn('Aporte o retiro', 'fondo', {}, 'btn-primary') : '', tabs({ diario: 'Libro Diario', mayor: 'Libro Mayor', balance: 'Balance', fondos: 'Aportes y retiros' }, V.tabCont, 'tabCont') + `<div class="pad">${h}</div>`);
     },
@@ -942,7 +903,7 @@ const M = {
     configuracion() {
         const c = cfg(), g = esAdmin() ? '' : 'disabled';
         const us = Object.entries(D.usuarios).filter(([u]) => u !== usuario.uid && (D.permisos[u] || D.usuarios[u].solicita));
-        return modulo('Configuración Financiera', '', `<form data-f="config" class="form-grid"><div class="form-section"><div class="section-title">Parámetros de interés</div>${campo('Tasa anual (%)', inp('tasaAnual', c.tasaAnual, `type="number" min="0" max="100" step="0.01" required ${g}`))}${campo('Método de amortización', `<select class="form-control" name="metodo" ${g}>${opciones(SIS, c.metodo)}</select>`)}</div><div class="form-section"><div class="section-title">Gestión de mora</div>${campo('Días de gracia', inp('diasGracia', c.diasGracia, `type="number" min="0" max="365" required ${g}`))}${campo('Tasa de mora (% mensual)', inp('tasaMora', c.tasaMora, `type="number" min="0" max="100" step="0.01" required ${g}`))}</div><div><p class="mut">Se usan como valores iniciales de los créditos nuevos. Los créditos existentes no cambian.</p><p class="err"></p>${esAdmin() ? '<button class="btn btn-success">Guardar</button>' : ''}</div></form>`)
+        return modulo('Configuración Financiera', '', `<form data-f="config" class="form-grid"><div class="form-section"><div class="section-title">Parámetros de interés</div>${campo('Tasa anual (%)', inp('tasaAnual', c.tasaAnual, `type="number" min="0" max="100" step="0.01" required ${g}`))}<p class="mut">Método: interés simple (tasa plana). No se cobra mora.</p></div><div><p class="mut">Se usa como valor inicial de los créditos nuevos. Los créditos existentes no cambian.</p><p class="err"></p>${esAdmin() ? '<button class="btn btn-success">Guardar</button>' : ''}</div></form>`)
             + (esAdmin() ? '<br>' + modulo('Usuarios y accesos', '', `<p class="pad mut" style="padding-bottom:0"><b>Consulta</b>: solo ve. <b>Operador</b>: registra clientes, créditos y pagos. Solo tú puedes anular, configurar y dar accesos. Ambos ven todos los clientes.</p>` + caja(tabla([['Nombre'], ['Correo'], ['Acceso'], ['']], us.map(([u, x]) => [esc(x.nombre), esc(x.email), badge(D.permisos[u] ? [D.permisos[u].toUpperCase(), 'success'] : ['PENDIENTE', 'warning']), ['consulta', 'operador'].filter(r => r !== D.permisos[u]).map(r => btn('Dar ' + r, 'permiso', { id: u, v: r })).join(' ') + ' ' + btn(D.permisos[u] ? 'Quitar acceso' : 'Rechazar', 'permiso', { id: u, v: '' }, 'btn-danger')]), 'Nadie más ha pedido acceso'))) + '<br>' + modulo('Copia de seguridad', btn('Descargar copia', 'copia') + btn('Importar datos anteriores', 'importar'), '<p class="pad mut">Descarga todos los datos en un archivo. Guárdalo en un lugar privado. "Importar" copia aquí los clientes, créditos y pagos de la versión anterior, sin borrar los originales.</p>') : '')
             + '<br>' + modulo('Mi contraseña', '', `<form data-f="clave" class="pad" style="max-width:420px">${campo('Contraseña actual', inp('vieja', '', 'type="password" autocomplete="current-password" required'))}${campo('Nueva contraseña (mínimo 10)', inp('nueva', '', 'type="password" minlength="10" autocomplete="new-password" required'))}<p class="err"></p><button class="btn btn-primary">Cambiar</button></form>`);
     },
@@ -982,14 +943,18 @@ const Dlg = {
     },
     credito(id) {
         if (!Object.keys(D.clientes).length) { V.mod = 'clientes'; pintar(); return aviso('Primero registra un cliente', 'error'); }
-        const c = cfg(), k = id ? credito(id) : { tasaAnual: c.tasaAnual, sistema: c.metodo, diasGracia: c.diasGracia, tasaMora: c.tasaMora, fechaDesembolso: hoy(), plazo: 12 };
-        abrir(id ? `Editar crédito ${numero(k)}` : 'Nuevo crédito', `<form data-f="credito" data-id="${esc(id || '')}"><div class="form-row">${campo('Cliente *', `<select class="form-control" name="clienteId" required ${id ? 'disabled' : ''}>${opciones({ '': 'Seleccione…', ...Object.fromEntries(Object.keys(D.clientes).map(i => [i, nomCli(i)])) }, k.clienteId)}</select>`)}${campo('Monto ($) *', inp('monto', k.monto, num + ' min="1" required'))}${campo('Plazo (meses) *', inp('plazo', k.plazo, 'type="number" min="1" max="360" required'))}${campo('Tasa anual (%) *', inp('tasaAnual', k.tasaAnual, num + ' min="0" max="100" required'))}${campo('Sistema de amortización', `<select class="form-control" name="sistema">${opciones(SIS, k.sistema)}</select>`)}${campo('Fecha del giro *', inp('fechaDesembolso', k.fechaDesembolso, `type="date" max="${hoy()}" required`))}${campo('Días de gracia', inp('diasGracia', k.diasGracia ?? 0, 'type="number" min="0" max="365" required'))}${campo('Mora (% mensual)', inp('tasaMora', k.tasaMora ?? 0, num + ' min="0" max="100" required'))}</div>${campo('Referencia del banco', inp('referencia', k.referencia, 'maxlength="80"'))}<div id="calc" class="alert alert-info"></div>${pie(id ? 'Guardar cambios' : 'Desembolsar crédito')}</form>`); calcular();
+        const c = cfg(), k = id ? credito(id) : { tasaAnual: c.tasaAnual, sistema: 'simple', frecuencia: 'mensual', fechaDesembolso: hoy(), plazo: 12 };
+        abrir(id ? `Editar crédito ${numero(k)}` : 'Nuevo crédito', `<form data-f="credito" data-id="${esc(id || '')}"><div class="form-row">${campo('Cliente *', `<select class="form-control" name="clienteId" required ${id ? 'disabled' : ''}>${opciones({ '': 'Seleccione…', ...Object.fromEntries(Object.keys(D.clientes).map(i => [i, nomCli(i)])) }, k.clienteId)}</select>`)}${campo('Monto ($) *', inp('monto', k.monto, num + ' min="1" required'))}${campo('Plazo (meses) *', inp('plazo', k.plazo, 'type="number" min="1" max="360" required'))}${campo('Tasa anual (%) *', inp('tasaAnual', k.tasaAnual, num + ' min="0" max="100" required'))}${campo('Método', `<select class="form-control" name="sistema">${opciones(SIS_ANT[k.sistema] ? { ...SIS, [k.sistema]: SIS_ANT[k.sistema] } : SIS, k.sistema)}</select>`)}${campo('Forma de pago', `<select class="form-control" name="frecuencia">${opciones({ mensual: 'Mensual', anual: 'Anual' }, k.frecuencia || 'mensual')}</select>`)}${campo('Fecha del giro *', inp('fechaDesembolso', k.fechaDesembolso, `type="date" max="${hoy()}" required`))}</div>${campo('Referencia del banco', inp('referencia', k.referencia, 'maxlength="80"'))}<div id="calc" class="alert alert-info"></div>${pie(id ? 'Guardar cambios' : 'Desembolsar crédito')}</form>`); calcular();
     },
     pago(id) {
         const act = vigentes().filter(k => !sit(k).cancelado); if (!act.length) return aviso('No hay créditos activos', 'error');
-        abrir('Registrar pago', `<form data-f="pago">${campo('Crédito *', `<select class="form-control" name="creditoId" required>${opciones({ '': 'Seleccione…', ...Object.fromEntries(act.map(k => [k.id, `${numero(k)} · ${nomCli(k.clienteId)} · ${dinero(sit(k).saldo)}`])) }, id)}</select>`)}<div id="detPago" class="alert alert-info" hidden></div><div class="form-row">${campo('Tipo de pago', `<select class="form-control" name="tipo">${opciones({ CUOTA: 'Cuota', CAPITAL: 'Abono extra', TOTAL: 'Cancelación total' })}</select>`)}${campo('Fecha *', inp('fecha', hoy(), `type="date" max="${hoy()}" required`))}${campo('Monto ($) *', inp('monto', '', num + ' min="0.01" required'))}${campo('Referencia del banco', inp('referencia', '', 'maxlength="80"'))}</div><p class="mut">Se aplica primero a la mora, luego al interés y el resto al capital.</p>${pie('Registrar pago')}</form>`); detallePago();
+        abrir('Registrar pago', `<form data-f="pago">${campo('Crédito *', `<select class="form-control" name="creditoId" required>${opciones({ '': 'Seleccione…', ...Object.fromEntries(act.map(k => [k.id, `${numero(k)} · ${nomCli(k.clienteId)} · ${dinero(sit(k).saldo)}`])) }, id)}</select>`)}<div id="detPago" class="alert alert-info" hidden></div><div class="form-row">${campo('Tipo de pago', `<select class="form-control" name="tipo">${opciones({ CUOTA: 'Cuota', CAPITAL: 'Abono extra', TOTAL: 'Cancelación total' })}</select>`)}${campo('Fecha *', inp('fecha', hoy(), `type="date" max="${hoy()}" required`))}${campo('Monto ($) *', inp('monto', '', num + ' min="0.01" required'))}${campo('Referencia del banco', inp('referencia', '', 'maxlength="80"'))}</div><p class="mut">No se cobra mora. Cada pago cubre su parte de interés y de capital.</p>${pie('Registrar pago')}</form>`); detallePago();
     },
     fondo: () => abrir('Aporte o retiro', `<form data-f="fondo"><div class="form-row">${campo('Tipo', `<select class="form-control" name="tipo">${opciones({ APORTE: 'Aporte de dinero propio', RETIRO: 'Retiro' })}</select>`)}${campo('Fecha', inp('fecha', hoy(), `type="date" max="${hoy()}" required`))}${campo('Monto ($)', inp('monto', '', num + ' min="0.01" required'))}</div>${campo('Detalle', inp('detalle', '', 'maxlength="200"'))}${pie('Guardar')}</form>`),
+    enlace(id) {
+        const t = D.clientes[id].enlace, url = urlEnlace(t), msg = `Hola ${D.clientes[id].nombres}, aquí puedes ver tu crédito y tus abonos: ${url}`;
+        abrir('Enlace de ' + esc(nomCli(id)), `<p>Con este enlace ve <b>solo sus créditos y abonos</b>, sin cuenta ni contraseña. No puede cambiar nada.</p>${campo('Enlace', `<input class="form-control" id="urlEnlace" readonly value="${esc(url)}">`)}<div class="module-actions" style="flex-wrap:wrap"><button class="btn btn-primary" data-a="copiarEnlace">Copiar</button><a class="btn btn-success" style="text-decoration:none" target="_blank" rel="noopener noreferrer" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a><a class="btn btn-secondary" style="text-decoration:none" target="_blank" rel="noopener noreferrer" href="${esc(url)}">Ver como cliente</a></div><p class="mut" style="margin-top:16px">Quien tenga el enlace puede ver estos datos. Si se envía a otra persona por error, cámbialo: el anterior deja de funcionar al instante.</p>${esAdmin() ? `<div class="modal-footer">${btn('Desactivar', 'quitarEnlace', { id }, 'btn-danger')}${btn('Cambiar enlace', 'cambiarEnlace', { id })}</div>` : ''}`);
+    },
     ver(id) {
         const k = credito(id);
         abrir('Crédito ' + numero(k), verCredito(k) + `<div class="modal-footer" style="flex-wrap:wrap">${esAdmin() && k.estado !== 'ANULADO' ? btn('Anular crédito', 'anularCredito', { id }, 'btn-danger') + btn('Editar', 'credito', { id }) : ''}${btn('Imprimir / PDF', 'impCredito', { id }, 'btn-primary')}</div>`);
@@ -997,21 +962,21 @@ const Dlg = {
 };
 function verCredito(k) {
     const s = sit(k), n = 'num', x = (l, v) => `<div><span>${l}</span><b>${v}</b></div>`;
-    return `<p><b>${esc(nomCli(k.clienteId))}</b> ${badge(etiqueta(k))}<br><span class="mut">${dinero(k.monto)} al ${k.tasaAnual} % anual · ${k.plazo} meses · ${SIS[k.sistema]} · Giro ${fecha(k.fechaDesembolso)}${k.referencia ? ' · Ref. ' + esc(k.referencia) : ''}</span></p><div class="kv">${x('Saldo hoy', dinero(s.saldo))}${x('Capital', dinero(s.capital))}${x('Interés', dinero(s.interes))}${x('Mora', dinero(s.mora))}${x('Atrasado', dinero(s.atrasado))}${x('Próxima cuota', s.proximo ? dinero(s.proximo.monto) + ' · ' + fecha(s.proximo.fecha) : '-')}</div>
-    <h3>Pagos</h3><div style="overflow-x:auto">${tabla([['Fecha'], ['Pago', n], ['Mora', n], ['Interés', n], ['Capital', n], ['Saldo', n]], s.movs.map(m => [fecha(m.fecha), dinero(m.monto), dinero(m.mora), dinero(m.interes), dinero(m.capital), dinero(m.saldo)]), 'Sin pagos', false)}</div>
-    <h3>Tabla de amortización</h3><div style="overflow-x:auto">${tabla([['No.'], ['Fecha'], ['Cuota', n], ['Interés', n], ['Capital', n], ['Queda', n]], s.tabla.map(f => [f.cuota, fecha(f.fecha), dinero(f.cuotaTotal), dinero(f.interes), dinero(f.capital), dinero(f.saldo)]), '', false)}</div>`;
+    return `<p><b>${esc(nomCli(k.clienteId))}</b> ${badge(etiqueta(k))}<br><span class="mut">${dinero(k.monto)} al ${k.tasaAnual} % anual · ${k.plazo} meses · ${nomSis(k)} · Giro ${fecha(k.fechaDesembolso)}${k.referencia ? ' · Ref. ' + esc(k.referencia) : ''}</span></p><div class="kv">${x('Saldo hoy', dinero(s.saldo))}${x('Capital', dinero(s.capital))}${x('Interés', dinero(s.interes))}${x('Valor mensual', dinero(Motor.valores(k).mensual))}${x('Valor anual', dinero(Motor.valores(k).anual))}${x('Cuotas pendientes', dinero(s.pendiente))}${x('Próxima cuota', s.proximo ? dinero(s.proximo.monto) + ' · ' + fecha(s.proximo.fecha) : '-')}</div>
+    <h3>Pagos</h3><div style="overflow-x:auto">${tabla([['Fecha'], ['Pago', n], ['Interés', n], ['Capital', n], ['Saldo', n]], s.movs.map(m => [fecha(m.fecha), dinero(m.monto), dinero(m.interes), dinero(m.capital), dinero(m.saldo)]), 'Sin pagos', false)}</div>
+    <h3>Plan de pagos</h3><div style="overflow-x:auto">${tabla([['No.'], ['Fecha'], ['Cuota', n], ['Interés', n], ['Capital', n], ['Queda', n]], s.tabla.map(f => [f.cuota, fecha(f.fecha), dinero(f.cuotaTotal), dinero(f.interes), dinero(f.capital), dinero(f.saldo)]), '', false)}</div>`;
 }
 const datosForm = f => Object.fromEntries(new FormData(f));
-const leerCredito = d => ({ monto: Math.round(+d.monto * 100) / 100, plazo: parseInt(d.plazo), tasaAnual: +d.tasaAnual, sistema: d.sistema, fechaDesembolso: d.fechaDesembolso, diasGracia: parseInt(d.diasGracia) || 0, tasaMora: +d.tasaMora || 0, referencia: (d.referencia || '').trim() });
+const leerCredito = d => ({ monto: Math.round(+d.monto * 100) / 100, plazo: parseInt(d.plazo), tasaAnual: +d.tasaAnual, sistema: d.sistema, fechaDesembolso: d.fechaDesembolso, frecuencia: d.frecuencia === 'anual' && d.sistema === 'simple' ? 'anual' : 'mensual', referencia: (d.referencia || '').trim() });
 function calcular() {
     const f = $('form[data-f=credito]'); if (!f) return; const k = leerCredito(datosForm(f)); if (!usable(k)) return $('#calc').textContent = 'Completa los datos para ver la cuota.';
-    const t = Motor.tabla(k); $('#calc').textContent = `Primera cuota: ${dinero(t[0].cuotaTotal)} · Última: ${dinero(t.at(-1).cuotaTotal)} · Interés total: ${dinero(t.reduce((s, x) => s + x.interes, 0))}`;
+    const v = Motor.valores(k); $('#calc').textContent = `Valor mensual: ${dinero(v.mensual)} · Valor anual: ${dinero(v.anual)} · Interés total: ${dinero(v.interesTotal)} · Total a pagar: ${dinero(v.total)}`;
 }
 function detallePago() {
     const f = $('form[data-f=pago]'); if (!f) return; const d = datosForm(f), o = $('#detPago'); o.hidden = !d.creditoId; if (!d.creditoId) return;
     const k = credito(d.creditoId); if (!d.fecha || d.fecha < k.fechaDesembolso) return o.textContent = 'La fecha es anterior al giro.';
-    const s = Motor.estado(k, pagosDe(k.id), d.fecha); o.textContent = `Saldo a esa fecha: ${dinero(s.saldo)} (capital ${dinero(s.capital)}, interés ${dinero(s.interes)}, mora ${dinero(s.mora)})${s.proximo ? ` · Cuota: ${dinero(s.proximo.monto)}` : ''}`;
-    f.monto.value = d.tipo === 'TOTAL' ? s.saldo.toFixed(2) : d.tipo === 'CUOTA' && s.proximo ? Math.min(s.saldo, Math.max(s.proximo.monto, s.atrasado)).toFixed(2) : '';
+    const s = Motor.estado(k, pagosDe(k.id), d.fecha); o.textContent = `Saldo a esa fecha: ${dinero(s.saldo)} (capital ${dinero(s.capital)}, interés ${dinero(s.interes)})${s.proximo ? ` · Cuota: ${dinero(s.proximo.monto)}` : ''}`;
+    f.monto.value = d.tipo === 'TOTAL' ? s.saldo.toFixed(2) : d.tipo === 'CUOTA' && s.proximo ? Math.min(s.saldo, Math.max(s.proximo.monto, s.pendiente)).toFixed(2) : '';
 }
 const ultima = (ps) => ps.reduce((m, p) => p.fecha > m ? p.fecha : m, hoy());
 function verificarPagos(k, ps) { if (ps.some(p => p.fecha < k.fechaDesembolso)) throw Error('Hay un pago anterior a la fecha del giro.'); const e = Motor.estado(k, ps, ultima(ps)).exceso; if (e > 0) throw Error(`Los pagos superan la deuda en ${dinero(e)}.`); }
@@ -1020,14 +985,14 @@ function verificarPagos(k, ps) { if (ps.some(p => p.fecha < k.fechaDesembolso)) 
 const COLN = v => typeof v === 'number';
 const repoHtml = t => `<h3>${esc(t.titulo)}</h3><div style="overflow-x:auto">${tabla(t.cols.map((c, i) => [esc(c), t.filas.some(f => COLN(f[i])) ? 'num' : '']), t.filas.map(f => f.map((v, i) => COLN(v) ? (t.enteros?.includes(i) ? v : dinero(v)) : esc(v))), 'Sin datos', false)}</div>`;
 function reporte(tipo, cli) {
-    const ing = n => { const o = {}; vigentes().forEach(k => sit(k).movs.forEach(m => { const x = o[m.fecha.slice(0, n)] ??= [0, 0, 0]; x[0] += m.interes; x[1] += m.mora; x[2] += m.capital; })); return Object.entries(o).sort().reverse().map(([p, v]) => [p, ...v.map(y => Math.round(y * 100) / 100), Math.round((v[0] + v[1]) * 100) / 100]); };
-    const ci = p => [p, 'Interés cobrado', 'Mora cobrada', 'Capital recuperado', 'Total ingresos'];
-    if (tipo === 'cartera') return { nombre: 'cartera', tablas: [{ titulo: 'Cartera activa al ' + fecha(hoy()), enteros: [7], cols: ['Crédito', 'Cliente', 'Monto', 'Capital', 'Interés', 'Mora', 'Saldo', 'Días mora'], filas: vigentes().filter(k => !sit(k).cancelado).map(k => { const s = sit(k); return [numero(k), nomCli(k.clienteId), k.monto, s.capital, s.interes, s.mora, s.saldo, s.diasMora]; }) }] };
+    const ing = n => { const o = {}; vigentes().forEach(k => sit(k).movs.forEach(m => { const x = o[m.fecha.slice(0, n)] ??= [0, 0]; x[0] += m.interes; x[1] += m.capital; })); return Object.entries(o).sort().reverse().map(([p, v]) => [p, ...v.map(y => Math.round(y * 100) / 100)]); };
+    const ci = p => [p, 'Interés cobrado', 'Capital recuperado'];
+    if (tipo === 'cartera') return { nombre: 'cartera', tablas: [{ titulo: 'Cartera activa al ' + fecha(hoy()), cols: ['Crédito', 'Cliente', 'Monto', 'Capital', 'Interés', 'Saldo', 'Cuotas pendientes'], filas: vigentes().filter(k => !sit(k).cancelado).map(k => { const s = sit(k); return [numero(k), nomCli(k.clienteId), k.monto, s.capital, s.interes, s.saldo, s.pendiente]; }) }] };
     if (tipo === 'ingresos') return { nombre: 'ingresos-mensuales', tablas: [{ titulo: 'Ingresos por mes', cols: ci('Mes'), filas: ing(7) }] };
     if (tipo === 'anual') return { nombre: 'ingresos-anuales', tablas: [{ titulo: 'Ingresos por año', cols: ci('Año'), filas: ing(4) }] };
     if (!D.clientes[cli]) throw Error('Selecciona un cliente.');
     const ks = vigentes().filter(k => k.clienteId === cli);
-    return { nombre: 'estado-de-cuenta', tablas: [{ titulo: `Estado de cuenta: ${nomCli(cli)} al ${fecha(hoy())}`, cols: ['Crédito', 'Giro', 'Monto', 'Capital', 'Interés', 'Mora', 'Saldo'], filas: ks.map(k => { const s = sit(k); return [numero(k), fecha(k.fechaDesembolso), k.monto, s.capital, s.interes, s.mora, s.saldo]; }) }, ...ks.map(k => ({ titulo: 'Pagos ' + numero(k), cols: ['Fecha', 'Pago', 'Mora', 'Interés', 'Capital', 'Saldo'], filas: sit(k).movs.map(m => [fecha(m.fecha), m.monto, m.mora, m.interes, m.capital, m.saldo]) }))] };
+    return { nombre: 'estado-de-cuenta', tablas: [{ titulo: `Estado de cuenta: ${nomCli(cli)} al ${fecha(hoy())}`, cols: ['Crédito', 'Giro', 'Monto', 'Capital', 'Interés', 'Saldo'], filas: ks.map(k => { const s = sit(k); return [numero(k), fecha(k.fechaDesembolso), k.monto, s.capital, s.interes, s.saldo]; }) }, ...ks.map(k => ({ titulo: 'Pagos ' + numero(k), cols: ['Fecha', 'Pago', 'Interés', 'Capital', 'Saldo'], filas: sit(k).movs.map(m => [fecha(m.fecha), m.monto, m.interes, m.capital, m.saldo]) }))] };
 }
 function imprimir(h) { $('#print').innerHTML = `<h2>BANK SYSTEM</h2><p>${fecha(hoy())}</p>${h}`; window.print(); }
 function bajar(nombre, datos, tipo) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([datos], { type: tipo })); a.download = nombre; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
@@ -1056,7 +1021,11 @@ const A = {
     cliente: b => Dlg.cliente(b.id), credito: b => Dlg.credito(b.id), pago: b => Dlg.pago(b.id), fondo: () => Dlg.fondo(), ver: b => Dlg.ver(b.id),
     estadoCli(b) { V.repo = 'cliente'; V.repoCli = b.id; V.repoData = reporte('cliente', b.id); V.mod = 'reportes'; pintar(); scrollTo(0, 0); },
     impCredito: b => imprimir('<h3>Estado de crédito ' + numero(credito(b.id)) + '</h3>' + verCredito(credito(b.id))),
-    recibo(b) { const p = D.pagos[b.id], k = credito(p.creditoId), m = sit(k).movs.find(x => x.id === b.id); if (!m) throw Error('Este pago no tiene un crédito válido.'); imprimir(`<h3>Recibo de pago</h3><p>Cliente: <b>${esc(nomCli(p.clienteId))}</b><br>Crédito: ${numero(k)}<br>Fecha: ${fecha(p.fecha)}<br>Monto: <b>${dinero(p.monto)}</b><br>Mora ${dinero(m.mora)} · Interés ${dinero(m.interes)} · Capital ${dinero(m.capital)}<br>Saldo después del pago: ${dinero(m.saldo)}<br>Referencia: ${esc(p.referencia || '-')}</p>`); },
+    recibo(b) { const p = D.pagos[b.id], k = credito(p.creditoId), m = sit(k).movs.find(x => x.id === b.id); if (!m) throw Error('Este pago no tiene un crédito válido.'); imprimir(`<h3>Recibo de pago</h3><p>Cliente: <b>${esc(nomCli(p.clienteId))}</b><br>Crédito: ${numero(k)}<br>Fecha: ${fecha(p.fecha)}<br>Monto: <b>${dinero(p.monto)}</b><br>Interés ${dinero(m.interes)} · Capital ${dinero(m.capital)}<br>Saldo después del pago: ${dinero(m.saldo)}<br>Referencia: ${esc(p.referencia || '-')}</p>`); },
+    async enlace(b) { if (!D.clientes[b.id].enlace) { const t = nuevoToken(); await guardar({ [`clientes/${b.id}/enlace`]: t }, 'create', 'enlace', b.id, `Enlace de solo lectura creado: ${nomCli(b.id)}`); D.clientes[b.id].enlace = t; } Dlg.enlace(b.id); },
+    async cambiarEnlace(b) { if (!confirm('El enlace actual dejará de funcionar. ¿Crear uno nuevo?')) return; const t = nuevoToken(); await guardar({ [`clientes/${b.id}/enlace`]: t }, 'update', 'enlace', b.id, `Enlace cambiado: ${nomCli(b.id)}`); D.clientes[b.id].enlace = t; Dlg.enlace(b.id); aviso('Enlace nuevo creado'); },
+    async quitarEnlace(b) { if (!confirm('El enlace dejará de funcionar. ¿Desactivarlo?')) return; await guardar({ [`clientes/${b.id}/enlace`]: null }, 'delete', 'enlace', b.id, `Enlace desactivado: ${nomCli(b.id)}`); cerrar(); aviso('Enlace desactivado'); },
+    async copiarEnlace() { const i = $('#urlEnlace'); try { await navigator.clipboard.writeText(i.value); } catch (e) { i.select(); document.execCommand('copy'); } aviso('Enlace copiado'); },
     async anularPago(b) { const p = D.pagos[b.id]; if (!confirm(`¿Anular el pago de ${dinero(p.monto)}? El saldo se recalcula y el registro se conserva.`)) return; const m = { [`pagos/${b.id}/estado`]: 'ANULADO' }; if (D.creditos[p.creditoId]?.estado === 'CANCELADO') m[`creditos/${p.creditoId}/estado`] = 'ACTIVO'; await guardar(m, 'delete', 'pago', b.id, `Pago anulado: ${dinero(p.monto)}`); aviso('Pago anulado'); },
     async anularCredito(b) { const k = credito(b.id); if (pagosDe(b.id).length) throw Error('Tiene pagos registrados. Anúlalos primero.'); if (!confirm(`¿Anular el crédito ${numero(k)}?`)) return; await guardar({ [`creditos/${b.id}/estado`]: 'ANULADO' }, 'delete', 'credito', b.id, `Crédito anulado: ${numero(k)}`); cerrar(); },
     async anularFondo(b) { if (confirm('¿Anular este movimiento?')) await guardar({ [`contabilidad/fondos/${b.id}/estado`]: 'ANULADO' }, 'delete', 'fondos', b.id, 'Movimiento de fondos anulado'); },
@@ -1068,6 +1037,7 @@ const A = {
         const ks = nuevos(k, 'creditos', (x, id) => hayC.has(x.clienteId) && usable(normal(id, x))), hayK = new Set([...Object.keys(D.creditos), ...ks.map(x => x[0])]);
         const ps = nuevos(p, 'pagos', x => hayK.has(x.creditoId) && +x.monto > 0 && /^\d{4}-\d\d-\d\d$/.test(x.fecha || ''));
         if (!cs.length && !ks.length && !ps.length) return aviso('No hay datos anteriores por importar');
+        let nn = Math.max(0, ...Object.values(D.creditos).map(x => x.numero || 0)); ks.forEach(x => { x[1] = { ...x[1], numero: x[1].numero || ++nn }; });
         if (!confirm(`Se copiarán ${cs.length} clientes, ${ks.length} créditos y ${ps.length} pagos. ¿Continuar?`)) return;
         for (const [n, l] of [['clientes', cs], ['creditos', ks], ['pagos', ps]]) if (l.length) await guardar(Object.fromEntries(l.map(([id, x]) => [`${n}/${id}`, x])), 'create', n, 'importacion', `Importación: ${l.length} ${n}`);
         aviso('Datos importados');
@@ -1100,7 +1070,7 @@ const F = {
         const id = nuevoId(); await guardar({ [`pagos/${id}`]: { ...p, timestamp: TS() } }, 'create', 'pago', id, `Pago ${numero(k)}: ${dinero(p.monto)}`); cerrar(); aviso('Pago registrado');
     },
     async fondo(d) { const id = nuevoId(), m = Math.round(+d.monto * 100) / 100; await guardar({ [`contabilidad/fondos/${id}`]: { tipo: d.tipo, fecha: d.fecha, monto: m, detalle: d.detalle.trim(), timestamp: TS(), usuarioId: usuario.uid } }, 'create', 'fondos', id, `${d.tipo}: ${dinero(m)}`); cerrar(); aviso('Movimiento guardado'); },
-    async config(d) { await guardar({ configuracion: { tasaAnual: +d.tasaAnual, metodo: d.metodo, diasGracia: parseInt(d.diasGracia), tasaMora: +d.tasaMora, updatedAt: TS(), updatedBy: usuario.uid } }, 'update', 'configuracion', 'global', `Tasa ${d.tasaAnual} %, gracia ${d.diasGracia} días, mora ${d.tasaMora} %`); aviso('Configuración guardada'); },
+    async config(d) { await guardar({ configuracion: { tasaAnual: +d.tasaAnual, metodo: 'simple', updatedAt: TS(), updatedBy: usuario.uid } }, 'update', 'configuracion', 'global', `Tasa anual ${d.tasaAnual} %`); aviso('Configuración guardada'); },
     reporte(d) { V.repo = d.tipo; V.repoCli = d.cli; V.repoData = reporte(d.tipo, d.cli); pintar(); },
     async clave(d, f) { await usuario.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(usuario.email, d.vieja)); await usuario.updatePassword(d.nueva); f.reset(); aviso('Contraseña cambiada'); }
 };
